@@ -12,7 +12,7 @@
 
 ## Extract
 
-- `extract_page_access_token` exchanges the System User token for a Page access token
+- `extract_page_token` exchanges the System User token for a Page access token
 
 - `extract_page_metadata` reads `id, name, username, category, link, fan_count, followers_count`
 
@@ -22,9 +22,9 @@
 
 - `extract_post_insights` calls `PagePost.get_insights(period=lifetime)` for each post and returns `failed_post_ids` / `retryable` in `DataFrame.attrs`
 
-- Metrics are declared in `PAGE_INSIGHTS_METRICS` and `POST_INSIGHTS_METRICS`. Meta deprecates metrics regularly: when a batch request fails with error `100`, the extractor falls back to metric-by-metric requests and **skips invalid metrics with a warning** instead of failing the job
+- Metrics are declared in the `metrics` list inside `extract_page_insights` and `extract_post_insights`. Meta deprecates metrics regularly: when a batch request fails with error `100`, the extractor falls back to metric-by-metric requests and **skips invalid metrics with a warning** instead of failing the job
 
-- Errors are classified by `etl/_facebook_client.classify_facebook_error`: `190` is non-retryable (re-authentication required), HTTP 5xx and throttling codes `1, 2, 4, 17, 32, 341, 613, 80001` are retryable
+- Each extract function initializes its own `FacebookSession` / `FacebookAdsApi` and classifies errors inline: `190` is non-retryable (re-authentication required), HTTP 5xx and throttling codes `1, 2, 4, 17, 32, 613, 80001` are retryable
 
 - Graph API version can be pinned with env `API_VERSION` (e.g. `v24.0`); otherwise the SDK default is used
 
@@ -32,7 +32,7 @@
 
 ## Transform
 
-- Insights values are normalized by `normalize_insight_value`: numbers → `value`; dicts (e.g. reactions by type) → summed `value` + JSON `value_breakdown`
+- Insights values are normalized inline in the transform: numbers → `value`; dicts (e.g. reactions by type) → summed `value` + JSON `value_breakdown`
 
 - Page insights `date` = `end_time - 1 day` (Graph API daily values end at the next day boundary, Pacific time)
 
