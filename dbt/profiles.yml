@@ -1,0 +1,10 @@
+pipeline_facebook_social:
+  target: dev
+  outputs:
+    dev:
+      type: bigquery
+      method: oauth
+      project: "{{ env_var('PROJECT') }}"
+      dataset: "{{ env_var('COMPANY') }}_dataset_facebook_social_mart"
+      location: asia-southeast1
+      threads: 2
