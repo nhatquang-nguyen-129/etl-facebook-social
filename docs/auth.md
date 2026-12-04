@@ -29,11 +29,11 @@
 | `{COMPANY}_secret_all_facebook_token_access_system` | System User access token (shared by all pages) |
 | `{COMPANY}_secret_{DEPARTMENT}_facebook_page_id_{ACCOUNT}` | Page ID of the page handled by this job |
 
-- `main.py` and `backfill/backfill_facebook_social.py` resolve both secrets through `auth/google_secret_manager.py`
+- `main.py` and `backfill/backfill_facebook_social.py` initialize the Secret Manager client and resolve both secrets inline (same as the Facebook Ads repository)
 
 - The access token is never printed; the page_id is printed for traceability
 
-- `etl/extract_page_metadata.extract_page_access_token` calls `GET /{page_id}?fields=access_token` to obtain the Page access token
+- `etl/extract_page_token.extract_page_token` calls `GET /{page_id}?fields=access_token` to obtain the Page access token
 
 ---
 
