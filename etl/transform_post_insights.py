@@ -4,9 +4,8 @@ ROOT_FOLDER_LOCATION = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT_FOLDER_LOCATION))
 
 from datetime import date
+import json
 import pandas as pd
-
-from etl._transform_utils import normalize_insight_value
 
 _COUNT_METRICS = [
     "reactions_total",
@@ -42,11 +41,33 @@ def transform_post_insights(
 
         insights = df_insights[["page_id", "post_id", "metric", "value"]].copy()
 
-        normalized = insights["value"].map(normalize_insight_value)
+        # Numeric value is kept as float and dict value (e.g. reactions by type) is summed with JSON breakdown
+        values = []
 
-        insights["value"] = normalized.map(lambda x: x[0])
+        value_breakdowns = []
 
-        insights["value_breakdown"] = normalized.map(lambda x: x[1])
+        for raw_value in insights["value"]:
+
+            if isinstance(raw_value, dict):
+
+                values.append(
+                    sum(
+                        float(v) for v in raw_value.values()
+                        if isinstance(v, (int, float)) and not isinstance(v, bool)
+                    )
+                )
+
+                value_breakdowns.append(json.dumps(raw_value, ensure_ascii=False, sort_keys=True))
+
+            else:
+
+                values.append(raw_value)
+
+                value_breakdowns.append(None)
+
+        insights["value"] = pd.to_numeric(pd.Series(values, index=insights.index), errors="coerce").fillna(0)
+
+        insights["value_breakdown"] = pd.Series(value_breakdowns, index=insights.index, dtype="object")
 
         frames.append(insights)
 
