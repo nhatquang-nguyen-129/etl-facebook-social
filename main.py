@@ -11,7 +11,9 @@ from datetime import (
 from zoneinfo import ZoneInfo
 import traceback
 
-from auth.google_secret_manager import get_secret
+from google.cloud import secretmanager
+from google.api_core.client_options import ClientOptions
+
 from dags.dags_facebook_social import dags_facebook_social
 
 COMPANY = os.getenv("COMPANY")
@@ -124,17 +126,98 @@ def main():
         f"{end_date}."
     )
 
-    # Resolve page_id and system user access token
-    page_id = get_secret(
-        project=PROJECT,
-        secret_id=f"{COMPANY}_secret_{DEPARTMENT}_facebook_page_id_{ACCOUNT}",
-        sensitive=False,
+    # Initialize Google Secret Manager
+    try:
+
+        print(
+            "🔍 [MAIN] Initialize Google Secret Manager client..."
+        )
+
+        google_secret_client = secretmanager.SecretManagerServiceClient(
+            client_options=ClientOptions(
+                api_endpoint="secretmanager.googleapis.com"
+            )
+        )
+
+        print(
+            "✅ [MAIN] Successfully initialized Google Secret Manager client."
+        )
+
+    except Exception as e:
+
+        raise RuntimeError(
+            "❌ [MAIN] Failed to initialize Google Secret Manager client due to "
+            f"{e}."
+        )
+
+    # Resolve page_id from Google Secret Manager
+    secret_page_id = (
+        f"{COMPANY}_secret_{DEPARTMENT}_facebook_page_id_{ACCOUNT}"
     )
 
-    access_token = get_secret(
-        project=PROJECT,
-        secret_id=f"{COMPANY}_secret_all_facebook_token_access_system",
+    secret_page_name = (
+        f"projects/{PROJECT}/secrets/{secret_page_id}/versions/latest"
     )
+
+    try:
+
+        print(
+            "🔍 [MAIN] Retrieving Facebook Page secret_page_id "
+            f"{secret_page_name} from Google Secret Manager..."
+        )
+
+        secret_page_response = google_secret_client.access_secret_version(
+            name=secret_page_name,
+            timeout=10.0,
+        )
+
+        page_id = secret_page_response.payload.data.decode("utf-8").strip()
+
+        print(
+            "✅ [MAIN] Successfully retrieved Facebook Page page_id "
+            f"{page_id} from Google Secret Manager."
+        )
+
+    except Exception as e:
+
+        raise RuntimeError(
+            "❌ [MAIN] Failed to retrieve Facebook Page page_id from Google Secret Manager due to "
+            f"{e}."
+        )
+
+    # Resolve system user access_token from Google Secret Manager
+    secret_token_id = (
+        f"{COMPANY}_secret_all_facebook_token_access_system"
+    )
+
+    secret_token_name = (
+        f"projects/{PROJECT}/secrets/{secret_token_id}/versions/latest"
+    )
+
+    try:
+
+        print(
+            "🔍 [MAIN] Retrieving Facebook system user access token with secret_token_name "
+            f"{secret_token_name} from Google Secret Manager..."
+        )
+
+        secret_token_response = google_secret_client.access_secret_version(
+            name=secret_token_name,
+            timeout=10.0,
+        )
+
+        access_token = secret_token_response.payload.data.decode("utf-8").strip()
+
+        print(
+            "✅ [MAIN] Successfully retrieved Facebook system user access token from Google Secret Manager."
+        )
+
+    except Exception as e:
+
+        raise RuntimeError(
+            "❌ [MAIN] Failed to retrieve Facebook system user access token from Google Secret Manager due to "
+            f"{e}."
+        )
 
     # Execute DAGS
     dags_facebook_social(
