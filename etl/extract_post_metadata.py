@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 ROOT_FOLDER_LOCATION = Path(__file__).resolve().parents[1]
@@ -9,29 +10,12 @@ from datetime import (
 )
 import pandas as pd
 
+from facebook_business.api import FacebookAdsApi
+from facebook_business.session import FacebookSession
 from facebook_business.adobjects.page import Page
-
-from etl._facebook_client import (
-    init_facebook_api,
-    classify_facebook_error,
-)
-
-POST_METADATA_FIELDS = [
-    "id",
-    "created_time",
-    "updated_time",
-    "message",
-    "permalink_url",
-    "full_picture",
-    "status_type",
-    "is_published",
-    "shares",
-    "reactions.limit(0).summary(true)",
-    "comments.limit(0).summary(true)",
-]
+from facebook_business.exceptions import FacebookRequestError
 
 def extract_post_metadata(
-    *,
     access_token: str,
     page_id: str,
     start_date: str,
@@ -41,10 +25,10 @@ def extract_post_metadata(
     Extract Facebook Page post metadata
     ---
     Principles:
-        1. Initialize Graph API client with page access token
-        2. Make API call for Page(page_id).get_posts filtered by created time window
+        1. Initialize Facebook Graph API client with Page access token
+        2. Make API call for Page(page_id).get_posts endpoint filtered by created time window
         3. Iterate SDK cursor to handle pagination
-        4. Flatten reactions / comments / shares total counts
+        4. Flatten reactions, comments and shares total counts
         5. Enforce List[dict] to DataFrame
     ---
     Returns:
@@ -52,39 +36,89 @@ def extract_post_metadata(
             Flattened Facebook Page post metadata records
     """
 
-    context = (
-        f"Facebook Page post metadata for page_id {page_id} from "
-        f"{start_date} to {end_date}"
-    )
+    # Initialize Facebook Graph API client
+    try:
 
-    api = init_facebook_api(access_token=access_token, context=context)
+        print(
+            "🔍 [EXTRACT] Initializing Facebook Graph API client for page_id "
+            f"{page_id}..."
+        )
 
-    until = (
-        datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
-    ).strftime("%Y-%m-%d")
+        post_metadata_session = FacebookSession(
+            access_token=access_token,
+            timeout=180,
+        )
+
+        post_metadata_api = FacebookAdsApi(
+            post_metadata_session,
+            api_version=os.getenv("API_VERSION") or None,
+        )
+
+        print(
+            "✅ [EXTRACT] Successfully initialized Facebook Graph API client for page_id "
+            f"{page_id}."
+        )
+
+    except Exception as e:
+
+        error = RuntimeError(
+            "❌ [EXTRACT] Failed to initialize Facebook Graph API client for page_id "
+            f"{page_id} due to "
+            f"{e}."
+        )
+
+        error.retryable = False
+
+        raise error from e
+
+    # Make Facebook Graph API call for Page posts
+    fields = [
+        "id",
+        "created_time",
+        "updated_time",
+        "message",
+        "permalink_url",
+        "full_picture",
+        "status_type",
+        "is_published",
+        "shares",
+        "reactions.limit(0).summary(true)",
+        "comments.limit(0).summary(true)",
+    ]
+
+    params = {
+        "since": start_date,
+        "until": (
+            datetime.strptime(end_date, "%Y-%m-%d") + timedelta(days=1)
+        ).strftime("%Y-%m-%d"),
+        "limit": 100,
+    }
 
     try:
 
         print(
-            f"🔍 [EXTRACT] Extracting {context}..."
+            "🔍 [EXTRACT] Extracting Facebook Page post metadata for page_id "
+            f"{page_id} from "
+            f"{start_date} to "
+            f"{end_date}..."
         )
 
-        cursor = Page(page_id, api=api).get_posts(
-            fields=POST_METADATA_FIELDS,
-            params={
-                "since": start_date,
-                "until": until,
-                "limit": 100,
-            },
+        posts = Page(
+            page_id,
+            api=post_metadata_api,
+        ).get_posts(
+            fields=fields,
+            params=params,
         )
 
         rows = []
 
-        for post in cursor:
+        for post in posts:
 
             post = dict(post)
 
             rows.append({
+                "page_id": str(page_id),
                 "post_id": post.get("id"),
                 "created_time": post.get("created_time"),
                 "updated_time": post.get("updated_time"),
@@ -100,17 +134,94 @@ def extract_post_metadata(
 
         df = pd.DataFrame(rows)
 
-        if not df.empty:
-
-            df.insert(0, "page_id", str(page_id))
-
         print(
-            f"✅ [EXTRACT] Successfully extracted {context} with "
-            f"{len(df)} post(s)."
+            "✅ [EXTRACT] Successfully extracted Facebook Page post metadata with "
+            f"{len(df)} post(s) for page_id "
+            f"{page_id} from "
+            f"{start_date} to "
+            f"{end_date}."
         )
 
         return df
 
+    except FacebookRequestError as e:
+
+        api_error_code = None
+
+        http_status = None
+
+        try:
+
+            api_error_code = e.api_error_code()
+
+            http_status = e.http_status()
+
+        except Exception:
+
+            pass
+
+        # Expired token
+        if api_error_code == 190:
+
+            error = RuntimeError(
+                "❌ [EXTRACT] Failed to extract Facebook Page post metadata for page_id "
+                f"{page_id} due to expired or invalid access token then manual re-authentication is required."
+            )
+
+            error.retryable = False
+
+            raise error from e
+
+        # Retryable API error
+        if (
+            (http_status and http_status >= 500)
+            or api_error_code in {
+                1,
+                2,
+                4,
+                17,
+                32,
+                613,
+                80001
+            }
+        ):
+
+            error = RuntimeError(
+                "⚠️ [EXTRACT] Failed to extract Facebook Page post metadata for page_id "
+                f"{page_id} from "
+                f"{start_date} to "
+                f"{end_date} due to API error "
+                f"{e} then this request is eligible to retry."
+            )
+
+            error.retryable = True
+
+            raise error from e
+
+        # Non-retryable API error
+        error = RuntimeError(
+            "❌ [EXTRACT] Failed to extract Facebook Page post metadata for page_id "
+            f"{page_id} from "
+            f"{start_date} to "
+            f"{end_date} due to API error "
+            f"{e} then this request is not eligible to retry."
+        )
+
+        error.retryable = False
+
+        raise error from e
+
+        # Unknown non-retryable error
     except Exception as e:
 
-        raise classify_facebook_error(e, context) from e
+        error = RuntimeError(
+            "❌ [EXTRACT] Failed to extract Facebook Page post metadata for page_id "
+            f"{page_id} from "
+            f"{start_date} to "
+            f"{end_date} due to "
+            f"{e}."
+        )
+
+        error.retryable = False
+
+        raise error from e
