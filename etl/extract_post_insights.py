@@ -1,3 +1,4 @@
+import os
 import sys
 from pathlib import Path
 ROOT_FOLDER_LOCATION = Path(__file__).resolve().parents[1]
@@ -6,78 +7,33 @@ sys.path.append(str(ROOT_FOLDER_LOCATION))
 import pandas as pd
 import time
 
+from facebook_business.api import FacebookAdsApi
+from facebook_business.session import FacebookSession
 from facebook_business.adobjects.pagepost import PagePost
-
-from etl._facebook_client import (
-    init_facebook_api,
-    classify_facebook_error,
-    is_invalid_metric_error,
-)
-
-# Meta deprecates Post Insights metrics regularly
-# Verify against the Graph API version in use before adding / removing metrics
-POST_INSIGHTS_METRICS = [
-    "post_impressions_unique",
-    "post_impressions",
-    "post_clicks",
-    "post_reactions_by_type_total",
-    "post_video_views",
-]
-
-def _fetch_post_insights(
-    *,
-    post: PagePost,
-    metrics: list[str],
-) -> list[dict]:
-
-    cursor = post.get_insights(
-        params={
-            "metric": ",".join(metrics),
-            "period": "lifetime",
-        }
-    )
-
-    rows = []
-
-    for insight in cursor:
-
-        insight = dict(insight)
-
-        values = insight.get("values") or [{}]
-
-        rows.append({
-            "metric": insight.get("name"),
-            "value": values[0].get("value"),
-        })
-
-    return rows
+from facebook_business.exceptions import FacebookRequestError
 
 def extract_post_insights(
-    *,
     access_token: str,
     page_id: str,
     post_ids: list[str],
-    metrics: list[str] | None = None,
-    cooldown: float = 0.2,
 ) -> pd.DataFrame:
     """
     Extract Facebook Page post insights (lifetime)
     ---
     Principles:
-        1. Initialize Graph API client with page access token
-        2. Make API call for PagePost(post_id).get_insights for each post_id
-        3. Skip deprecated metrics (error 100) and remember them for remaining posts
-        4. Collect failed post_id(s) with retryable flag for orchestration-level retry
-        5. Enforce List[dict] to long-format DataFrame (post_id, metric, value)
+        1. Initialize Facebook Graph API client with Page access token
+        2. Make API call for PagePost(post_id).get_insights endpoint for each post_id
+        3. Skip deprecated metrics (error 100) for remaining posts
+        4. Collect failed post_id(s) with retryable flag for DAG-level retry
+        5. Enforce List[dict] to long-format DataFrame
     ---
     Returns:
         1. pandas.DataFrame:
-            Long-format Facebook Page post insights records with
-            `failed_post_ids` and `retryable` attributes
+            Long-format Facebook Page post insights records (page_id, post_id, metric, value)
+            with `failed_post_ids` and `retryable` in DataFrame.attrs
     """
 
-    metrics = list(metrics or POST_INSIGHTS_METRICS)
-
+    # Validate input
     if not post_ids:
 
         print(
@@ -93,13 +49,56 @@ def extract_post_insights(
 
         return df
 
-    context = f"Facebook Page post insights for page_id {page_id}"
+    # Initialize Facebook Graph API client
+    try:
 
-    api = init_facebook_api(access_token=access_token, context=context)
+        print(
+            "🔍 [EXTRACT] Initializing Facebook Graph API client for page_id "
+            f"{page_id}..."
+        )
+
+        post_insights_session = FacebookSession(
+            access_token=access_token,
+            timeout=180,
+        )
+
+        post_insights_api = FacebookAdsApi(
+            post_insights_session,
+            api_version=os.getenv("API_VERSION") or None,
+        )
+
+        print(
+            "✅ [EXTRACT] Successfully initialized Facebook Graph API client for page_id "
+            f"{page_id}."
+        )
+
+    except Exception as e:
+
+        error = RuntimeError(
+            "❌ [EXTRACT] Failed to initialize Facebook Graph API client for page_id "
+            f"{page_id} due to "
+            f"{e}."
+        )
+
+        error.retryable = False
+
+        raise error from e
+
+    # Make Facebook Graph API call for post insights
+    # Meta deprecates Post Insights metrics regularly then verify against the Graph API version in use
+    # Keep in sync with vars.post_metrics in dbt/dbt_project.yml
+    metrics = [
+        "post_impressions_unique",
+        "post_impressions",
+        "post_clicks",
+        "post_reactions_by_type_total",
+        "post_video_views",
+    ]
 
     print(
-        f"🔍 [EXTRACT] Extracting {context} for "
-        f"{len(post_ids)} post_id(s) with "
+        "🔍 [EXTRACT] Extracting Facebook Page post insights for page_id "
+        f"{page_id} with "
+        f"{len(post_ids)} post_id(s) and "
         f"{len(metrics)} metric(s)..."
     )
 
@@ -111,71 +110,154 @@ def extract_post_insights(
 
     for post_id in post_ids:
 
-        post = PagePost(post_id, api=api)
+        post = PagePost(
+            post_id,
+            api=post_insights_api,
+        )
 
         try:
 
             try:
 
-                post_rows = _fetch_post_insights(post=post, metrics=metrics)
+                insights = list(
+                    post.get_insights(
+                        params={
+                            "metric": ",".join(metrics),
+                            "period": "lifetime",
+                        }
+                    )
+                )
 
-            except Exception as e:
+            except FacebookRequestError as e:
 
-                if not is_invalid_metric_error(e):
+                if e.api_error_code() != 100:
 
                     raise
 
-                post_rows = []
+                insights = []
 
                 for metric in list(metrics):
 
                     try:
 
-                        post_rows.extend(
-                            _fetch_post_insights(post=post, metrics=[metric])
+                        insights.extend(
+                            post.get_insights(
+                                params={
+                                    "metric": metric,
+                                    "period": "lifetime",
+                                }
+                            )
                         )
 
-                    except Exception as metric_error:
+                    except FacebookRequestError as metric_error:
 
-                        if not is_invalid_metric_error(metric_error):
+                        if metric_error.api_error_code() != 100:
 
                             raise
 
                         metrics.remove(metric)
 
                         print(
-                            "⚠️ [EXTRACT] Skipped deprecated or unsupported Post Insights metric "
+                            "⚠️ [EXTRACT] Skipped deprecated or unsupported Facebook Page post insights metric "
                             f"{metric} for remaining post(s)."
                         )
 
-            for row in post_rows:
+            for insight in insights:
 
-                rows.append({"post_id": post_id, **row})
+                insight = dict(insight)
 
-        except Exception as e:
+                values = insight.get("values") or [{}]
 
-            error = classify_facebook_error(e, f"{context} with post_id {post_id}")
+                rows.append({
+                    "page_id": str(page_id),
+                    "post_id": post_id,
+                    "metric": insight.get("name"),
+                    "value": values[0].get("value"),
+                })
 
-            print(str(error))
+        except FacebookRequestError as e:
+
+            api_error_code = None
+
+            http_status = None
+
+            try:
+
+                api_error_code = e.api_error_code()
+
+                http_status = e.http_status()
+
+            except Exception:
+
+                pass
 
             failed_post_ids.append(post_id)
 
-            retryable = retryable and getattr(error, "retryable", False)
+            # Retryable API error
+            if (
+                (http_status and http_status >= 500)
+                or api_error_code in {
+                    1,
+                    2,
+                    4,
+                    17,
+                    32,
+                    613,
+                    80001
+                }
+            ):
 
-        time.sleep(cooldown)
+                print(
+                    "⚠️ [EXTRACT] Failed to extract Facebook Page post insights for post_id "
+                    f"{post_id} due to API error "
+                    f"{e} then this request is eligible to retry."
+                )
 
-    df = pd.DataFrame(rows, columns=["post_id", "metric", "value"])
+            # Expired token or non-retryable API error
+            else:
 
-    df.insert(0, "page_id", str(page_id))
+                retryable = False
+
+                print(
+                    "❌ [EXTRACT] Failed to extract Facebook Page post insights for post_id "
+                    f"{post_id} due to API error "
+                    f"{e} then this request is not eligible to retry."
+                )
+
+            # Unknown non-retryable error
+        except Exception as e:
+
+            failed_post_ids.append(post_id)
+
+            retryable = False
+
+            print(
+                "❌ [EXTRACT] Failed to extract Facebook Page post insights for post_id "
+                f"{post_id} due to "
+                f"{e}."
+            )
+
+        time.sleep(0.2)
+
+    df = pd.DataFrame(
+        rows,
+        columns=[
+            "page_id",
+            "post_id",
+            "metric",
+            "value",
+        ],
+    )
 
     df.attrs["failed_post_ids"] = failed_post_ids
 
     df.attrs["retryable"] = retryable if failed_post_ids else False
 
     print(
-        f"✅ [EXTRACT] Successfully extracted {context} with "
+        "✅ [EXTRACT] Successfully extracted Facebook Page post insights with "
         f"{len(post_ids) - len(failed_post_ids)}/{len(post_ids)} post(s) and "
-        f"{len(df)} row(s)."
+        f"{len(df)} row(s) for page_id "
+        f"{page_id}."
     )
 
     return df
