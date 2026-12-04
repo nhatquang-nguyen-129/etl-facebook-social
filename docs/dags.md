@@ -29,14 +29,14 @@
 ```
 main.py ── resolve MODE ── Secret Manager (page_id, system token)
    └─ dags_facebook_social
-        ├─ extract_page_access_token (retry)
+        ├─ extract_page_token (retry)
         ├─ ThreadPoolExecutor
         │    ├─ _dags_page_insights : page metadata snapshot → page insights (30-day windows)
         │    └─ _dags_post_insights : post metadata (start_date - POST_LOOKBACK_DAYS) → post insights snapshot
         └─ dbt build --select tag:mart   (once, after both DAGs succeed)
 ```
 
-- Retry: `dags/_utils.run_with_retry` retries only errors flagged `retryable = True`, waiting `60 + (attempt - 1) * 30` seconds
+- Retry loops are written inline in each DAG (same as the Facebook Ads repository): only errors flagged `retryable = True` are retried, waiting `60 + (attempt - 1) * 30` seconds
 
 - Post insights retry only the failed `post_id`(s); posts still failing keep their engagement counts
 
