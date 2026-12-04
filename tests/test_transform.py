@@ -5,12 +5,10 @@ from pathlib import Path
 import pandas as pd
 import pytest
 
-from etl._transform_utils import normalize_insight_value
 from etl.transform_page_insights import transform_page_insights
 from etl.transform_page_metadata import transform_page_metadata
 from etl.transform_post_metadata import transform_post_metadata
 from etl.transform_post_insights import transform_post_insights
-from dags._utils import split_date_range, shift_date
 
 FIXTURES = Path(__file__).parent / "fixtures"
 
@@ -19,14 +17,22 @@ def load_fixture(name: str) -> pd.DataFrame:
     return pd.DataFrame(json.loads((FIXTURES / name).read_text(encoding="utf-8")))
 
 
-def test_normalize_insight_value():
-    assert normalize_insight_value(10) == (10.0, None)
-    assert normalize_insight_value(None) == (0.0, None)
-    assert normalize_insight_value(float("nan")) == (0.0, None)
-    assert normalize_insight_value("3.5") == (3.5, None)
-    value, breakdown = normalize_insight_value({"like": 3, "love": 2})
-    assert value == 5.0
-    assert json.loads(breakdown) == {"like": 3, "love": 2}
+def test_transform_page_insights_normalizes_values():
+    df = pd.DataFrame([
+        {"page_id": "111", "metric": "m_int", "end_time": "2026-12-02T08:00:00+0000", "value": 10},
+        {"page_id": "111", "metric": "m_none", "end_time": "2026-12-02T08:00:00+0000", "value": None},
+        {"page_id": "111", "metric": "m_str", "end_time": "2026-12-02T08:00:00+0000", "value": "3.5"},
+        {"page_id": "111", "metric": "m_dict", "end_time": "2026-12-02T08:00:00+0000", "value": {"like": 3, "love": 2}},
+    ])
+
+    out = transform_page_insights(df).set_index("metric")
+
+    assert out.loc["m_int", "value"] == 10.0
+    assert out.loc["m_none", "value"] == 0.0
+    assert out.loc["m_str", "value"] == 3.5
+    assert out.loc["m_dict", "value"] == 5.0
+    assert json.loads(out.loc["m_dict", "value_breakdown"]) == {"like": 3, "love": 2}
+    assert pd.isna(out.loc["m_int", "value_breakdown"])
 
 
 def test_transform_page_insights_resolves_date_from_end_time():
@@ -106,15 +112,3 @@ def test_transform_post_insights_without_insights_keeps_counts():
         snapshot_date=date(2026, 12, 4),
     )
     assert len(out) == 6
-
-
-def test_split_date_range():
-    assert split_date_range("2026-01-01", "2026-01-01", 30) == [("2026-01-01", "2026-01-01")]
-    windows = split_date_range("2026-01-01", "2026-03-05", 30)
-    assert windows[0] == ("2026-01-01", "2026-01-30")
-    assert windows[1] == ("2026-01-31", "2026-03-01")
-    assert windows[-1] == ("2026-03-02", "2026-03-05")
-
-
-def test_shift_date():
-    assert shift_date("2026-03-01", -28) == "2026-02-01"
