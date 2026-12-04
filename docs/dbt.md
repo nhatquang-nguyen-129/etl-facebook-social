@@ -30,7 +30,7 @@
 
 ## Adding a metric
 
-1. Add it to `PAGE_INSIGHTS_METRICS` / `POST_INSIGHTS_METRICS` in `etl/`
+1. Add it to the `metrics` list in `etl/extract_page_insights.py` / `etl/extract_post_insights.py`
 
 2. Add it to `vars.page_metrics` / `vars.post_metrics` in `dbt_project.yml`
 
