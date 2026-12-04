@@ -36,9 +36,9 @@ Cloud Scheduler → Cloud Run Job (repo này) → Graph API → BigQuery raw →
 
 ```
 main.py                 # entrypoint production: env COMPANY, PROJECT, DEPARTMENT, ACCOUNT, MODE
-auth/                   # google_secret_manager.get_secret
-dags/                   # dags_facebook_social (điều phối), _dags_page_insights, _dags_post_insights, _utils (retry, direction)
-etl/                    # extract_* / transform_* / load_* theo từng entity; _facebook_client (client, phân loại lỗi)
+auth/                   # package rỗng (giữ giống etl-facebook-ads)
+dags/                   # dags_facebook_social (điều phối), _dags_page_insights, _dags_post_insights
+etl/                    # extract_* / transform_* / load_* — mỗi file đúng một hàm cho một entity
 plugins/                # google_bigquery.internalGoogleBigqueryLoader (copy từ etl-facebook-ads, giữ đồng bộ)
 backfill/               # backfill_facebook_social.py --start_date --end_date
 dbt/                    # stg (ephemeral) → int (ephemeral) → mart (table, tag:mart); macros union_raw_tables, pivot_metrics
@@ -50,14 +50,15 @@ docs/                   # tài liệu chi tiết từng phần
 
 - **Mỗi Page = một Cloud Run Job** (giống mỗi ad account một job ở `etl-facebook-ads`).
 - **Secret:** `{COMPANY}_secret_all_facebook_token_access_system` (System User token của Portfolio công ty tổng — các công ty con share partner access) và `{COMPANY}_secret_{DEPARTMENT}_facebook_page_id_{ACCOUNT}`. Token không bao giờ được in ra log.
-- Token System User được đổi sang **Page access token** lúc chạy (`extract_page_access_token`).
+- Token System User được đổi sang **Page access token** lúc chạy (`extract_page_token`).
 - **Raw:** `{PROJECT}.{COMPANY}_dataset_facebook_social_raw.{COMPANY}_table_facebook_social_{DEPARTMENT}_{ACCOUNT}_{entity}` — một bảng / page / entity, **partition theo ngày**, không chia bảng theo tháng.
 - Mỗi dòng raw có cột `department`, `account` tường minh — dbt **không** tách tên bảng để suy ra.
 - Insights lưu **long format** `(metric, value, value_breakdown)` → thêm/bớt metric không đổi schema; dbt pivot theo `vars.page_metrics` / `vars.post_metrics`.
 - **Mart:** dataset `{COMPANY}_dataset_facebook_social_mart`, bảng `{COMPANY}_table_facebook_social_all_all_page_insights` và `..._post_performance`.
 - Load luôn **UPSERT idempotent** (xem bảng khoá trong `docs/etl.md`); dbt chạy **một lần** cuối DAG (`tag:mart`).
-- Lỗi mang cờ `retryable`; chỉ lỗi `retryable=True` được retry (`dags/_utils.run_with_retry`).
+- Lỗi mang cờ `retryable`; chỉ lỗi `retryable=True` được retry, vòng retry viết trực tiếp trong DAG.
 - Thời gian lưu UTC; quy đổi `Asia/Ho_Chi_Minh` ở mart.
+- **Không tạo file utils / helper / file `.py` phụ** (giống repo tham chiếu). Mỗi hàm extract **tự khởi tạo** `FacebookSession` + `FacebookAdsApi` và **tự xử lý lỗi** ngay trong thân hàm; `main.py` / backfill tự gọi Secret Manager; DAG tự viết vòng retry và chuỗi direction. Chấp nhận lặp code để mỗi file đọc độc lập được.
 - Style code theo `etl-facebook-ads`: docstring `Principles`, log có prefix `[MAIN]/[DAGS]/[EXTRACT]/[TRANSFORM]/[LOADER]/[PLUGIN]/[DBT]` kèm emoji.
 - Unit test không gọi API thật.
 
