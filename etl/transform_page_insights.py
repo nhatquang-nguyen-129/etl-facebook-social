@@ -3,9 +3,8 @@ from pathlib import Path
 ROOT_FOLDER_LOCATION = Path(__file__).resolve().parents[1]
 sys.path.append(str(ROOT_FOLDER_LOCATION))
 
+import json
 import pandas as pd
-
-from etl._transform_utils import normalize_insight_value
 
 def transform_page_insights(
     df: pd.DataFrame
@@ -58,11 +57,33 @@ def transform_page_insights(
     df = df[df["date"].notna()]
 
     # Normalize values
-    normalized = df["value"].map(normalize_insight_value)
+    # Numeric value is kept as float and dict value (e.g. follows by source) is summed with JSON breakdown
+    values = []
 
-    df["value"] = normalized.map(lambda x: x[0]).astype("float64")
+    value_breakdowns = []
 
-    df["value_breakdown"] = normalized.map(lambda x: x[1]).astype("object")
+    for raw_value in df["value"]:
+
+        if isinstance(raw_value, dict):
+
+            values.append(
+                sum(
+                    float(v) for v in raw_value.values()
+                    if isinstance(v, (int, float)) and not isinstance(v, bool)
+                )
+            )
+
+            value_breakdowns.append(json.dumps(raw_value, ensure_ascii=False, sort_keys=True))
+
+        else:
+
+            values.append(raw_value)
+
+            value_breakdowns.append(None)
+
+    df["value"] = pd.to_numeric(pd.Series(values, index=df.index), errors="coerce").fillna(0).astype("float64")
+
+    df["value_breakdown"] = pd.Series(value_breakdowns, index=df.index, dtype="object")
 
     # Normalize identifiers & dimensions
     df["page_id"] = df["page_id"].astype(str)
